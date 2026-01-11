@@ -1,0 +1,9 @@
+
+{
+  "name": "SOLRUF - Installer Hub",
+  "description": "Official partner portal for SOLRUF installers. Verify business GST, manage professional profiles, and showcase your solar installation portfolio.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ]
+}

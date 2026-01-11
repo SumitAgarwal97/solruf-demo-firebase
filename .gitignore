@@ -1,2 +1,24 @@
-.DS_STORE
+# Dependencies
 node_modules/
+
+# Build output
+dist/
+build/
+
+# Environment files (keep .env.example in git)
+.env
+.env.local
+.env.*.local
+
+# System files
+.DS_Store
+*.log
+
+# Firebase
+.firebase/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

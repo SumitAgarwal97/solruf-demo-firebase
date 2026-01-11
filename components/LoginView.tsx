@@ -1,6 +1,6 @@
 
-import React, { useState, useEffect } from 'react';
-import { Phone, ArrowRight, ShieldCheck, Loader2, MessageSquare, ArrowLeft, Zap } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Phone, ArrowRight, ShieldCheck, Loader2, MessageSquare, ArrowLeft } from 'lucide-react';
 import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
 
@@ -11,8 +11,11 @@ interface Props {
 declare global {
   interface Window {
     recaptchaVerifier: RecaptchaVerifier;
+    grecaptcha: any;
   }
 }
+
+const OTP_RESEND_COOLDOWN = 60; // seconds
 
 const LoginView: React.FC<Props> = ({ onNext }) => {
   const [step, setStep] = useState<'MOBILE' | 'OTP'>('MOBILE');
@@ -21,25 +24,13 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const cooldownInterval = useRef<NodeJS.Timeout | null>(null);
 
   const configured = isFirebaseConfigured();
 
-  const handleDemoLogin = () => {
-    setIsLoading(true);
-    setTimeout(() => {
-      onNext("9999999999");
-      setIsLoading(false);
-    }, 1000);
-  };
-
+  // Initialize RecaptchaVerifier
   useEffect(() => {
-    // Log project ID to ensure we're targeting the right backend
-    console.log("Firebase initialized with Project ID:", auth.app.options.projectId);
-
-    // Explicitly disable test mode to ensure standard flow (unless you really want it)
-    auth.settings.appVerificationDisabledForTesting = false;
-
-    // Initialize RecaptchaVerifier on mount or when returning to MOBILE step
     if (step === 'MOBILE' && !window.recaptchaVerifier && configured) {
       try {
         window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
@@ -52,23 +43,39 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
           }
         });
       } catch (err) {
-        console.warn("Recaptcha likely already initialized", err);
+        // Recaptcha likely already initialized
       }
     }
 
     return () => {
-      // Clear verifier on unmount to prevent "already rendered" errors
       if (step !== 'MOBILE' && window.recaptchaVerifier) {
         try {
           window.recaptchaVerifier.clear();
-          // @ts-ignore
-          window.recaptchaVerifier = null;
+          window.recaptchaVerifier = null as any;
         } catch (e) {
-          console.error("Error clearing recaptcha verifier:", e);
+          // Silent cleanup
         }
       }
     };
   }, [step, configured]);
+
+  // Cooldown timer for OTP resend
+  useEffect(() => {
+    if (resendCooldown > 0) {
+      cooldownInterval.current = setInterval(() => {
+        setResendCooldown(prev => {
+          if (prev <= 1) {
+            if (cooldownInterval.current) clearInterval(cooldownInterval.current);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return () => {
+      if (cooldownInterval.current) clearInterval(cooldownInterval.current);
+    };
+  }, [resendCooldown]);
 
   const handleMobileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,7 +85,7 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
     }
 
     if (!configured) {
-      setStep('OTP');
+      setError('Firebase is not configured. Please contact support.');
       return;
     }
 
@@ -87,33 +94,30 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
 
     try {
       const appVerifier = window.recaptchaVerifier;
-      // Format to match EXACTLY how test number is registered in Firebase Console
-      // Firebase Console shows: +91 1234 567 890, so we format it the same way
-      const phoneNumber = `+91 ${mobile.slice(0, 4)} ${mobile.slice(4, 7)} ${mobile.slice(7)}`;
-
-      console.log('Attempting login with:', phoneNumber);
+      // E.164 format for production - no spaces
+      const phoneNumber = `+91${mobile}`;
 
       const confirmation = await signInWithPhoneNumber(auth, phoneNumber, appVerifier as RecaptchaVerifier);
-      console.log('SMS sent, confirmation object received');
       setConfirmationResult(confirmation);
       setStep('OTP');
+      setResendCooldown(OTP_RESEND_COOLDOWN);
     } catch (err: any) {
-      console.error(err);
       if (err.code === 'auth/invalid-app-credential') {
-        setError("Domain not authorized in Firebase Console.");
+        setError("Domain not authorized. Please contact support.");
+      } else if (err.code === 'auth/too-many-requests') {
+        setError("Too many attempts. Please try again later.");
       } else {
-        setError(err.message || 'Failed to send OTP.');
+        setError(err.message || 'Failed to send OTP. Please try again.');
       }
 
-      // Reset recaptcha on error so it can be retried
+      // Reset recaptcha on error
       if (window.recaptchaVerifier) {
         try {
-          window.recaptchaVerifier.render().then(widgetId => {
-            // @ts-ignore
-            window.grecaptcha.reset(widgetId);
+          window.recaptchaVerifier.render().then((widgetId: number) => {
+            window.grecaptcha?.reset(widgetId);
           });
         } catch (e) {
-          console.error("Error resetting recaptcha:", e);
+          // Silent error handling
         }
       }
     } finally {
@@ -121,15 +125,17 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
     }
   };
 
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0) return;
+    setStep('MOBILE');
+    setOtp('');
+    // User will need to click "Generate OTP" again
+  };
+
   const handleOtpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (otp.length !== 6) {
       setError('Please enter the 6-digit OTP');
-      return;
-    }
-
-    if (!configured) {
-      onNext(mobile || "9999999999");
       return;
     }
 
@@ -140,18 +146,15 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
 
     setIsLoading(true);
     try {
-      console.log("Verifying OTP:", otp);
       await confirmationResult.confirm(otp);
-      console.log("OTP Verified. User signed in.");
-      // User is signed in.
       onNext(mobile);
     } catch (err: any) {
-      console.error("OTP Verification failed", err);
-      // Detailed error message for 'INVALID_CODE' to help user
       if (err.code === 'auth/invalid-verification-code') {
-        setError(`Invalid code. If using a test number, ensure it acts exactly as registered (e.g. +91 12345... vs +9112345...).`);
+        setError('Invalid OTP. Please check and try again.');
+      } else if (err.code === 'auth/code-expired') {
+        setError('OTP expired. Please request a new one.');
       } else {
-        setError(err.message || 'Invalid or expired OTP');
+        setError(err.message || 'Verification failed. Please try again.');
       }
     } finally {
       setIsLoading(false);
@@ -219,7 +222,7 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
               </div>
             )}
 
-            {/* Recaptcha Container - Must be present when initializing verifier */}
+            {/* Recaptcha Container */}
             <div id="recaptcha-container"></div>
           </div>
 
@@ -239,12 +242,13 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
           </button>
         </form>
 
-        {!configured && step === 'MOBILE' && (
+        {step === 'OTP' && (
           <button
-            onClick={handleDemoLogin}
-            className="mt-6 w-full py-4 rounded-2xl border-2 border-dashed border-amber-200 text-amber-600 font-black uppercase text-[10px] tracking-widest hover:bg-amber-50 transition-colors flex items-center justify-center gap-2"
+            onClick={handleResendOtp}
+            disabled={resendCooldown > 0}
+            className="mt-6 w-full py-3 text-center text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-[#4D4D4D] transition-colors disabled:opacity-50"
           >
-            <Zap size={14} /> Bypass for Demo (No Firebase Configured)
+            {resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
           </button>
         )}
 

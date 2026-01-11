@@ -2,7 +2,9 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfile, Project } from '../types';
 import { Award, ShieldCheck, Plus, Image as ImageIcon, MapPin, Calendar, Trash2, X, Sun, HardHat, Loader2 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { auth, db, storage } from '../lib/firebase';
+import { collection, query, where, getDocs, addDoc, deleteDoc, doc, orderBy } from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 
 interface Props {
   profile: UserProfile;
@@ -19,73 +21,78 @@ const DashboardView: React.FC<Props> = ({ profile }) => {
   }, []);
 
   const fetchProjects = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = auth.currentUser;
     if (user) {
-      const { data, error } = await supabase
-        .from('projects')
-        .select('*')
-        .eq('vendor_id', user.id)
-        .order('created_at', { ascending: false });
-      
-      if (data) {
-        // Map snake_case database fields to camelCase interface properties
-        const mappedProjects: Project[] = data.map((p: any) => ({
-          id: p.id,
-          name: p.name,
-          capacity: p.capacity,
-          location: p.location,
-          imageUrl: p.image_url,
-          date: p.date
-        }));
-        setProjects(mappedProjects);
-      }
+      const q = query(
+        collection(db, 'projects'),
+        where('vendorId', '==', user.uid)
+        // Note: orderBy requires an index if mixed with 'where'. 
+        // For simplicity in this demo, we might sort client-side or assume index exists.
+        // orderBy('createdAt', 'desc') 
+      );
+
+      const querySnapshot = await getDocs(q);
+      const mappedProjects: Project[] = querySnapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          name: data.name,
+          capacity: data.capacity,
+          location: data.location,
+          imageUrl: data.imageUrl,
+          date: data.date
+        };
+      });
+      setProjects(mappedProjects);
     }
   };
 
   const handleAddProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsUploading(true);
-    
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = auth.currentUser;
       if (!user) return;
 
       let imageUrl = '';
       if (newProject.file) {
         const fileExt = newProject.file.name.split('.').pop();
-        const fileName = `${user.id}-${Math.random()}.${fileExt}`;
-        const { error: uploadError } = await supabase.storage
-          .from('portfolios')
-          .upload(fileName, newProject.file);
-        
-        if (uploadError) throw uploadError;
-        const { data: urlData } = supabase.storage.from('portfolios').getPublicUrl(fileName);
-        imageUrl = urlData.publicUrl;
+        const fileName = `${user.uid}-${Math.random()}.${fileExt}`;
+        const storageRef = ref(storage, `portfolios/${fileName}`);
+
+        await uploadBytes(storageRef, newProject.file);
+        imageUrl = await getDownloadURL(storageRef);
       }
 
-      const { error } = await supabase.from('projects').insert({
-        vendor_id: user.id,
+      await addDoc(collection(db, 'projects'), {
+        vendorId: user.uid,
         name: newProject.name,
         capacity: newProject.capacity,
         location: newProject.location,
-        image_url: imageUrl,
-        date: new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
+        imageUrl: imageUrl,
+        date: new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }),
+        createdAt: new Date().toISOString()
       });
 
-      if (error) throw error;
       fetchProjects();
       setShowAddModal(false);
       setNewProject({ name: '', capacity: '', location: '', file: null, preview: '' });
     } catch (err) {
-      alert("Error saving project");
+      console.error(err);
+      alert("Error saving project: " + JSON.stringify(err));
     } finally {
       setIsUploading(false);
     }
   };
 
   const removeProject = async (id: string) => {
-    const { error } = await supabase.from('projects').delete().eq('id', id);
-    if (!error) fetchProjects();
+    try {
+      await deleteDoc(doc(db, 'projects', id));
+      fetchProjects();
+    } catch (err) {
+      console.error("Error deleting project", err);
+    }
   };
 
   return (
@@ -94,16 +101,16 @@ const DashboardView: React.FC<Props> = ({ profile }) => {
       <div className="bg-white rounded-[3rem] shadow-2xl overflow-hidden border border-slate-100">
         <div className="h-48 bg-[#4D4D4D] relative overflow-hidden">
           <div className="absolute inset-0 opacity-10 flex flex-wrap gap-12 p-4">
-             {[...Array(20)].map((_, i) => <Sun key={i} size={48} className="text-[#F9D05F]" />)}
+            {[...Array(20)].map((_, i) => <Sun key={i} size={48} className="text-[#F9D05F]" />)}
           </div>
           <div className="absolute inset-0 bg-gradient-to-t from-[#4D4D4D] to-transparent" />
         </div>
-        
+
         <div className="px-10 pb-12 -mt-20 relative z-10">
           <div className="flex flex-col md:flex-row md:items-end gap-8 mb-10">
             <div className="w-44 h-44 rounded-[2.5rem] bg-white p-4 shadow-2xl border border-slate-50 flex items-center justify-center">
               <div className="w-full h-full rounded-[2rem] bg-[#F8F9FA] flex items-center justify-center text-[#4D4D4D]">
-                 <Sun size={60} className="text-[#F9D05F]" />
+                <Sun size={60} className="text-[#F9D05F]" />
               </div>
             </div>
             <div className="flex-1 pb-4">
@@ -127,7 +134,6 @@ const DashboardView: React.FC<Props> = ({ profile }) => {
           {projects.map((p) => (
             <div key={p.id} className="bg-white rounded-[2.5rem] shadow-2xl border border-slate-50 overflow-hidden group relative">
               <div className="h-64 bg-slate-100 overflow-hidden relative">
-                {/* Fixed: Use imageUrl instead of image_url to match Project interface */}
                 {p.imageUrl ? <img src={p.imageUrl} className="w-full h-full object-cover" /> : <Sun className="m-auto h-full text-slate-200" size={60} />}
                 <button onClick={() => removeProject(p.id)} className="absolute top-4 right-4 p-3 bg-white/90 rounded-2xl text-red-500 hover:bg-red-50"><Trash2 size={20} /></button>
               </div>
@@ -152,13 +158,13 @@ const DashboardView: React.FC<Props> = ({ profile }) => {
                 {newProject.preview ? <img src={newProject.preview} className="w-full h-full object-cover" /> : <ImageIcon size={40} className="text-slate-300" />}
                 <input id="file-in" type="file" hidden onChange={e => {
                   const f = e.target.files?.[0];
-                  if (f) setNewProject({...newProject, file: f, preview: URL.createObjectURL(f)});
+                  if (f) setNewProject({ ...newProject, file: f, preview: URL.createObjectURL(f) });
                 }} />
               </div>
-              <input required placeholder="Project Name" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.name} onChange={e => setNewProject({...newProject, name: e.target.value})} />
+              <input required placeholder="Project Name" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.name} onChange={e => setNewProject({ ...newProject, name: e.target.value })} />
               <div className="grid grid-cols-2 gap-4">
-                <input required placeholder="Capacity kW" type="number" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.capacity} onChange={e => setNewProject({...newProject, capacity: e.target.value})} />
-                <input required placeholder="Location" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.location} onChange={e => setNewProject({...newProject, location: e.target.value})} />
+                <input required placeholder="Capacity kW" type="number" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.capacity} onChange={e => setNewProject({ ...newProject, capacity: e.target.value })} />
+                <input required placeholder="Location" className="w-full p-5 bg-slate-50 rounded-2xl font-bold" value={newProject.location} onChange={e => setNewProject({ ...newProject, location: e.target.value })} />
               </div>
               <button disabled={isUploading} type="submit" className="w-full py-6 bg-[#4D4D4D] text-[#F9D05F] rounded-3xl font-black uppercase tracking-widest flex items-center justify-center gap-3">
                 {isUploading ? <Loader2 className="animate-spin" /> : 'Publish to Solruf'}

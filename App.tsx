@@ -6,7 +6,9 @@ import GstVerificationView from './components/GstVerificationView';
 import ProfileCreationView from './components/ProfileCreationView';
 import DashboardView from './components/DashboardView';
 import { Cloud, CloudCheck, LayoutDashboard, LogOut } from 'lucide-react';
-import { supabase } from './lib/supabase';
+import { auth, db } from './lib/firebase';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 
 const SolrufLogo = () => (
   <div className="flex items-center gap-1.5 cursor-pointer select-none group">
@@ -14,10 +16,10 @@ const SolrufLogo = () => (
     <div className="relative w-8 h-8 flex items-center justify-center">
       <div className="absolute w-5 h-5 bg-[#F9D05F] rounded-full group-hover:scale-110 transition-transform"></div>
       {[...Array(8)].map((_, i) => (
-        <div 
-          key={i} 
-          className="absolute w-1 h-2.5 bg-[#F9D05F] rounded-full" 
-          style={{ 
+        <div
+          key={i}
+          className="absolute w-1 h-2.5 bg-[#F9D05F] rounded-full"
+          style={{
             transform: `rotate(${i * 45}deg) translateY(-7px)`,
             transformOrigin: 'center 7px'
           }}
@@ -36,36 +38,43 @@ const App: React.FC = () => {
 
   // Check for existing session on web load
   useEffect(() => {
-    const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
         // Try to fetch profile if session exists
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .single();
+        try {
+          const docRef = doc(db, 'users', firebaseUser.uid);
+          const docSnap = await getDoc(docRef);
 
-        if (profile) {
-          setUser({
-            businessName: profile.business_name,
-            contactPerson: profile.contact_person,
-            mobile: profile.mobile,
-            gstNumber: profile.gst_number,
-            experienceYears: profile.experience_years,
-            location: profile.location,
-            bio: profile.bio,
-            services: profile.services
-          });
-          setStep(OnboardingStep.DASHBOARD);
-        } else {
-          setUser({ mobile: session.user.phone?.replace('+91', '') });
+          if (docSnap.exists()) {
+            const profile = docSnap.data();
+            setUser({
+              businessName: profile.businessName,
+              contactPerson: profile.contactPerson,
+              mobile: profile.mobile,
+              gstNumber: profile.gstNumber,
+              experienceYears: profile.experienceYears,
+              location: profile.location,
+              bio: profile.bio,
+              services: profile.services
+            });
+            setStep(OnboardingStep.DASHBOARD);
+          } else {
+            setUser({ mobile: firebaseUser.phoneNumber?.replace('+91', '') });
+            setStep(OnboardingStep.GST_VERIFICATION);
+          }
+        } catch (error) {
+          console.error("Error fetching user profile:", error);
+          setUser({ mobile: firebaseUser.phoneNumber?.replace('+91', '') });
           setStep(OnboardingStep.GST_VERIFICATION);
         }
+      } else {
+        setUser(null);
+        setStep(OnboardingStep.LOGIN);
       }
       setInitializing(false);
-    };
-    checkSession();
+    });
+
+    return () => unsubscribe();
   }, []);
 
   const handleLoginSuccess = (mobile: string) => {
@@ -84,7 +93,7 @@ const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
+    await signOut(auth);
     setUser(null);
     setStep(OnboardingStep.LOGIN);
   };
@@ -114,14 +123,14 @@ const App: React.FC = () => {
             </div>
           )}
         </div>
-        
+
         {user && (
           <div className="flex items-center gap-3">
-             <div className="hidden sm:flex items-center gap-2 px-4 py-2 bg-slate-100 rounded-xl">
-               <LayoutDashboard size={14} className="text-[#4D4D4D]" />
-               <span className="text-[10px] font-black text-[#4D4D4D] uppercase tracking-widest">Partner Portal</span>
-             </div>
-             <button 
+            <div className="hidden sm:flex items-center gap-2 px-4 py-2 bg-slate-100 rounded-xl">
+              <LayoutDashboard size={14} className="text-[#4D4D4D]" />
+              <span className="text-[10px] font-black text-[#4D4D4D] uppercase tracking-widest">Partner Portal</span>
+            </div>
+            <button
               onClick={handleLogout}
               className="group flex items-center gap-2 text-xs font-black text-slate-400 hover:text-red-500 transition-all bg-white hover:bg-red-50 px-5 py-2.5 rounded-xl uppercase tracking-widest border border-slate-100"
             >
@@ -137,19 +146,19 @@ const App: React.FC = () => {
           {step === OnboardingStep.LOGIN && (
             <LoginView onNext={handleLoginSuccess} />
           )}
-          
+
           {step === OnboardingStep.GST_VERIFICATION && (
-            <GstVerificationView 
-              mobile={user?.mobile || ''} 
-              onNext={handleGstSuccess} 
+            <GstVerificationView
+              mobile={user?.mobile || ''}
+              onNext={handleGstSuccess}
               onReject={handleLogout}
             />
           )}
 
           {step === OnboardingStep.PROFILE_CREATION && (
-            <ProfileCreationView 
-              initialData={user} 
-              onNext={handleProfileSuccess} 
+            <ProfileCreationView
+              initialData={user}
+              onNext={handleProfileSuccess}
             />
           )}
 

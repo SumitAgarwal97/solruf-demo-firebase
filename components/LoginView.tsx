@@ -1,10 +1,17 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Phone, ArrowRight, ShieldCheck, Loader2, MessageSquare, ArrowLeft, Zap } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
+import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
 
 interface Props {
   onNext: (mobile: string) => void;
+}
+
+declare global {
+  interface Window {
+    recaptchaVerifier: RecaptchaVerifier;
+  }
 }
 
 const LoginView: React.FC<Props> = ({ onNext }) => {
@@ -13,8 +20,9 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
 
-  const configured = isSupabaseConfigured();
+  const configured = isFirebaseConfigured();
 
   const handleDemoLogin = () => {
     setIsLoading(true);
@@ -23,6 +31,44 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
       setIsLoading(false);
     }, 1000);
   };
+
+  useEffect(() => {
+    // Log project ID to ensure we're targeting the right backend
+    console.log("Firebase initialized with Project ID:", auth.app.options.projectId);
+
+    // Explicitly disable test mode to ensure standard flow (unless you really want it)
+    auth.settings.appVerificationDisabledForTesting = false;
+
+    // Initialize RecaptchaVerifier on mount or when returning to MOBILE step
+    if (step === 'MOBILE' && !window.recaptchaVerifier && configured) {
+      try {
+        window.recaptchaVerifier = new RecaptchaVerifier(auth, 'recaptcha-container', {
+          'size': 'invisible',
+          'callback': () => {
+            // reCAPTCHA solved
+          },
+          'expired-callback': () => {
+            setError('Recaptcha expired. Please try again.');
+          }
+        });
+      } catch (err) {
+        console.warn("Recaptcha likely already initialized", err);
+      }
+    }
+
+    return () => {
+      // Clear verifier on unmount to prevent "already rendered" errors
+      if (step !== 'MOBILE' && window.recaptchaVerifier) {
+        try {
+          window.recaptchaVerifier.clear();
+          // @ts-ignore
+          window.recaptchaVerifier = null;
+        } catch (e) {
+          console.error("Error clearing recaptcha verifier:", e);
+        }
+      }
+    };
+  }, [step, configured]);
 
   const handleMobileSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,13 +86,36 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
     setError('');
 
     try {
-      const { error } = await supabase.auth.signInWithOtp({
-        phone: `+91${mobile}`,
-      });
-      if (error) throw error;
+      const appVerifier = window.recaptchaVerifier;
+      // Format to match EXACTLY how test number is registered in Firebase Console
+      // Firebase Console shows: +91 1234 567 890, so we format it the same way
+      const phoneNumber = `+91 ${mobile.slice(0, 4)} ${mobile.slice(4, 7)} ${mobile.slice(7)}`;
+
+      console.log('Attempting login with:', phoneNumber);
+
+      const confirmation = await signInWithPhoneNumber(auth, phoneNumber, appVerifier as RecaptchaVerifier);
+      console.log('SMS sent, confirmation object received');
+      setConfirmationResult(confirmation);
       setStep('OTP');
     } catch (err: any) {
-      setError(err.message || 'Failed to send OTP. Ensure your mobile number is registered in Supabase Auth.');
+      console.error(err);
+      if (err.code === 'auth/invalid-app-credential') {
+        setError("Domain not authorized in Firebase Console.");
+      } else {
+        setError(err.message || 'Failed to send OTP.');
+      }
+
+      // Reset recaptcha on error so it can be retried
+      if (window.recaptchaVerifier) {
+        try {
+          window.recaptchaVerifier.render().then(widgetId => {
+            // @ts-ignore
+            window.grecaptcha.reset(widgetId);
+          });
+        } catch (e) {
+          console.error("Error resetting recaptcha:", e);
+        }
+      }
     } finally {
       setIsLoading(false);
     }
@@ -64,17 +133,26 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
       return;
     }
 
+    if (!confirmationResult) {
+      setError("Session expired. Please restart login.");
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        phone: `+91${mobile}`,
-        token: otp,
-        type: 'sms',
-      });
-      if (error) throw error;
-      if (data.user) onNext(mobile);
+      console.log("Verifying OTP:", otp);
+      await confirmationResult.confirm(otp);
+      console.log("OTP Verified. User signed in.");
+      // User is signed in.
+      onNext(mobile);
     } catch (err: any) {
-      setError(err.message || 'Invalid or expired OTP');
+      console.error("OTP Verification failed", err);
+      // Detailed error message for 'INVALID_CODE' to help user
+      if (err.code === 'auth/invalid-verification-code') {
+        setError(`Invalid code. If using a test number, ensure it acts exactly as registered (e.g. +91 12345... vs +9112345...).`);
+      } else {
+        setError(err.message || 'Invalid or expired OTP');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -84,10 +162,14 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
     <div className="max-w-xl mx-auto md:mt-10 lg:mt-20 px-4">
       <div className="bg-white p-8 md:p-16 rounded-[3.5rem] shadow-[0_40px_100px_rgba(77,77,77,0.08)] border border-slate-100 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-48 h-48 bg-[#F9D05F]/5 rounded-full -mr-24 -mt-24"></div>
-        
+
         {step === 'OTP' && (
-          <button 
-            onClick={() => setStep('MOBILE')}
+          <button
+            onClick={() => {
+              setStep('MOBILE');
+              setOtp('');
+              setError('');
+            }}
             className="mb-8 flex items-center gap-2 text-[10px] font-black text-slate-400 hover:text-[#4D4D4D] transition-colors uppercase tracking-widest"
           >
             <ArrowLeft size={14} /> Back to Mobile
@@ -104,7 +186,7 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
         <p className="text-slate-500 font-bold mb-12 text-lg">
           {step === 'MOBILE' ? 'Sign in to your official installer dashboard.' : `We've sent a code to +91 ${mobile}`}
         </p>
-        
+
         <form onSubmit={step === 'MOBILE' ? handleMobileSubmit : handleOtpSubmit} className="space-y-8">
           <div className="relative group">
             <label className="block text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] mb-4 group-focus-within:text-[#F9D05F] transition-colors">
@@ -136,6 +218,9 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
                 <p className="text-[10px] font-black uppercase tracking-tight italic">{error}</p>
               </div>
             )}
+
+            {/* Recaptcha Container - Must be present when initializing verifier */}
+            <div id="recaptcha-container"></div>
           </div>
 
           <button
@@ -159,10 +244,10 @@ const LoginView: React.FC<Props> = ({ onNext }) => {
             onClick={handleDemoLogin}
             className="mt-6 w-full py-4 rounded-2xl border-2 border-dashed border-amber-200 text-amber-600 font-black uppercase text-[10px] tracking-widest hover:bg-amber-50 transition-colors flex items-center justify-center gap-2"
           >
-            <Zap size={14} /> Bypass for Demo (No Supabase Configured)
+            <Zap size={14} /> Bypass for Demo (No Firebase Configured)
           </button>
         )}
-        
+
         <div className="mt-12 flex items-center justify-center gap-2 text-[10px] font-black text-slate-300 uppercase tracking-widest">
           <ShieldCheck size={14} /> Encrypted Login via Solruf Cloud
         </div>

@@ -2,7 +2,8 @@
 import React, { useState } from 'react';
 import { UserProfile } from '../types';
 import { User, Briefcase, MapPin, Check, Sun, Loader2 } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
+import { doc, setDoc } from 'firebase/firestore';
 
 interface Props {
   initialData: any;
@@ -34,32 +35,26 @@ const ProfileCreationView: React.FC<Props> = ({ initialData, onNext }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
-    
+
     try {
-      if (isSupabaseConfigured()) {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          const { error } = await supabase
-            .from('profiles')
-            .upsert({
-              id: user.id,
-              business_name: formData.businessName,
-              contact_person: formData.contactPerson,
-              mobile: formData.mobile,
-              gst_number: formData.gstNumber,
-              experience_years: formData.experienceYears,
-              location: formData.location,
-              bio: formData.bio,
-              services: formData.services,
-              updated_at: new Date().toISOString()
-            });
-          if (error) throw error;
-        }
+      if (isFirebaseConfigured() && auth.currentUser) {
+        const uid = auth.currentUser.uid;
+        await setDoc(doc(db, 'users', uid), {
+          businessName: formData.businessName,
+          contactPerson: formData.contactPerson,
+          mobile: formData.mobile,
+          gstNumber: formData.gstNumber,
+          experienceYears: formData.experienceYears,
+          location: formData.location,
+          bio: formData.bio,
+          services: formData.services,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
       }
       onNext(formData);
     } catch (err) {
       console.error(err);
-      onNext(formData); 
+      onNext(formData);
     } finally {
       setIsLoading(false);
     }
@@ -70,13 +65,13 @@ const ProfileCreationView: React.FC<Props> = ({ initialData, onNext }) => {
       <div className="bg-white p-8 md:p-12 rounded-[3.5rem] shadow-2xl border border-slate-50 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-64 h-64 bg-[#F9D05F]/5 rounded-full -mr-32 -mt-32"></div>
         <div className="flex items-center gap-4 mb-10">
-           <div className="w-16 h-16 bg-[#F9D05F] rounded-2xl flex items-center justify-center text-[#4D4D4D] shadow-xl shadow-[#F9D05F]/30">
-              <Sun size={32} strokeWidth={2.5} />
-           </div>
-           <div>
-              <h1 className="text-3xl md:text-4xl font-black text-[#4D4D4D] tracking-tighter uppercase leading-none">Vendor Profile</h1>
-              <p className="text-slate-500 font-bold mt-1">Storing your expertise in Solruf Cloud.</p>
-           </div>
+          <div className="w-16 h-16 bg-[#F9D05F] rounded-2xl flex items-center justify-center text-[#4D4D4D] shadow-xl shadow-[#F9D05F]/30">
+            <Sun size={32} strokeWidth={2.5} />
+          </div>
+          <div>
+            <h1 className="text-3xl md:text-4xl font-black text-[#4D4D4D] tracking-tighter uppercase leading-none">Vendor Profile</h1>
+            <p className="text-slate-500 font-bold mt-1">Storing your expertise in Solruf Cloud.</p>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-10">
